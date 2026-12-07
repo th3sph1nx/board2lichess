@@ -1,0 +1,17 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/app/build/
+captures/
+.externalNativeBuild
+.cxx/
+ml/.venv/
+ml/dataset/
+ml/svgs/
+__pycache__/
+*.pyc
+*.jks
+*.apk

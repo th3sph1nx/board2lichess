@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Board2Lichess</string>
+    <string name="accessibility_service_label">Board2Lichess Screen Capture</string>
+    <string name="accessibility_service_summary">Captures on-screen chessboards silently when triggered by voice or Quick Settings</string>
+    <string name="accessibility_service_description">Allows Board2Lichess to take a single on-demand screenshot when you say "Scan board to Lichess" or tap Scan, extract the chess position on-device, and open it in Lichess. No screenshots or accessibility events are stored or uploaded.</string>
+    <string name="shortcut_scan_short">Scan board</string>
+    <string name="shortcut_scan_long">Scan board to Lichess</string>
+    <string name="shortcut_scan_voice_phrase">Scan board to Lichess</string>
+    <string name="tile_scan_label">Scan to Lichess</string>
+</resources>
