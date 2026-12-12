@@ -347,7 +347,7 @@ private fun Board2LichessScreen() {
                     }
 
                     Text(
-                        text = "Inside other apps: use the Floating Scan Button, Quick Settings tile (\"Scan to Lichess\"), or Accessibility volume-key shortcut.",
+                        text = "Inside other apps: use the Floating Scan Button, Share image → Scan to Lichess, Quick Settings tile, or Accessibility shortcut.",
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant
                     )

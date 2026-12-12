@@ -13,10 +13,11 @@ import kotlin.math.sqrt
 /**
  * Step A: On-device 8x8 chessboard localization and 4-point perspective warp.
  *
- * Uses capped Sobel edge-density profiles (resistant to bright social-media UI overlays such as
- * Instagram play/like/comment buttons), 1D periodic 8x8 internal-line detection, multi-scale
- * square sweeps, connected-component quad extraction, coarse-to-fine corner refinement, and
- * Android's Matrix.setPolyToPoly perspective warp to produce a clean 512x512 top-down board.
+ * Operates in full RGB space (instead of grayscale-only luminance) so isoluminant color themes
+ * like Gray/Orange, Blue/Gray, or Purple/Tan retain maximum grid edge and parity contrast.
+ * Uses capped RGB Sobel edge-density profiles (resistant to social-media UI overlays),
+ * 1D periodic 8x8 internal-line detection, multi-scale sweeps, connected-component quad extraction,
+ * coarse-to-fine corner refinement, and Matrix.setPolyToPoly perspective warp to 512x512.
  */
 object BoardLocalizer {
 
@@ -46,13 +47,14 @@ object BoardLocalizer {
             Bitmap.createScaledBitmap(source, aw, ah, true)
         }
 
-        val gray = extractLuminance(scaled, aw, ah)
+        val pixels = IntArray(aw * ah)
+        scaled.getPixels(pixels, 0, aw, 0, 0, aw, ah)
         if (scaled !== source) {
             scaled.recycle()
         }
 
-        val edges = computeSobel(gray, aw, ah)
-        val bestPair = findBestBoardCorners(gray, edges, aw, ah) ?: return null
+        val edges = computeRgbSobel(pixels, aw, ah)
+        val bestPair = findBestBoardCorners(pixels, edges, aw, ah) ?: return null
         val (bestCorners, finalScore) = bestPair
         if (finalScore < MIN_GRID_CONFIDENCE) return null
 
@@ -71,10 +73,10 @@ object BoardLocalizer {
     }
 
     /**
-     * Pure-array board localization entrypoint (also directly unit-testable on JVM).
+     * Pure-array board localization entrypoint (also directly unit-testable on JVM with ARGB ints).
      */
     internal fun findBestBoardCorners(
-        gray: IntArray,
+        pixels: IntArray,
         edges: SobelMap,
         w: Int,
         h: Int
@@ -92,7 +94,7 @@ object BoardLocalizer {
             val key = "${c.corners[0].roundToInt() / 4}_${c.corners[1].roundToInt() / 4}_" +
                 "${c.corners[4].roundToInt() / 4}_${c.corners[5].roundToInt() / 4}"
             if (!seen.add(key)) continue
-            val score = scoreQuadAsChessboard(gray, edges, w, h, c.corners)
+            val score = scoreQuadAsChessboard(pixels, edges, w, h, c.corners)
             if (score > bestScore) {
                 bestScore = score
                 bestCorners = c.corners
@@ -100,8 +102,8 @@ object BoardLocalizer {
         }
 
         val initial = bestCorners ?: return null
-        val refined = refineBoardQuad(gray, edges, w, h, initial)
-        val finalScore = scoreQuadAsChessboard(gray, edges, w, h, refined)
+        val refined = refineBoardQuad(pixels, edges, w, h, initial)
+        val finalScore = scoreQuadAsChessboard(pixels, edges, w, h, refined)
         return refined to finalScore
     }
 
@@ -134,21 +136,11 @@ object BoardLocalizer {
         val mag: IntArray
     )
 
-    private fun extractLuminance(bitmap: Bitmap, w: Int, h: Int): IntArray {
-        val pixels = IntArray(w * h)
-        bitmap.getPixels(pixels, 0, w, 0, 0, w, h)
-        val gray = IntArray(w * h)
-        for (i in pixels.indices) {
-            val c = pixels[i]
-            val r = (c shr 16) and 0xFF
-            val g = (c shr 8) and 0xFF
-            val b = c and 0xFF
-            gray[i] = (r * 77 + g * 150 + b * 29) shr 8
-        }
-        return gray
-    }
-
-    internal fun computeSobel(gray: IntArray, w: Int, h: Int): SobelMap {
+    /**
+     * Computes multi-channel RGB Sobel gradients: takes the max channel gradient across R, G, B
+     * so isoluminant color transitions (e.g. Gray vs. Orange) produce crisp edges.
+     */
+    internal fun computeRgbSobel(pixels: IntArray, w: Int, h: Int): SobelMap {
         val gx = IntArray(w * h)
         val gy = IntArray(w * h)
         val mag = IntArray(w * h)
@@ -157,17 +149,31 @@ object BoardLocalizer {
             val rowCurr = y * w
             val rowNext = (y + 1) * w
             for (x in 1 until w - 1) {
-                val p00 = gray[rowPrev + x - 1]
-                val p01 = gray[rowPrev + x]
-                val p02 = gray[rowPrev + x + 1]
-                val p10 = gray[rowCurr + x - 1]
-                val p12 = gray[rowCurr + x + 1]
-                val p20 = gray[rowNext + x - 1]
-                val p21 = gray[rowNext + x]
-                val p22 = gray[rowNext + x + 1]
+                val c00 = pixels[rowPrev + x - 1]
+                val c01 = pixels[rowPrev + x]
+                val c02 = pixels[rowPrev + x + 1]
+                val c10 = pixels[rowCurr + x - 1]
+                val c12 = pixels[rowCurr + x + 1]
+                val c20 = pixels[rowNext + x - 1]
+                val c21 = pixels[rowNext + x]
+                val c22 = pixels[rowNext + x + 1]
 
-                val dx = abs((p02 + 2 * p12 + p22) - (p00 + 2 * p10 + p20))
-                val dy = abs((p20 + 2 * p21 + p22) - (p00 + 2 * p01 + p02))
+                val dxR = abs(((c02 shr 16 and 0xFF) + 2 * (c12 shr 16 and 0xFF) + (c22 shr 16 and 0xFF)) -
+                    ((c00 shr 16 and 0xFF) + 2 * (c10 shr 16 and 0xFF) + (c20 shr 16 and 0xFF)))
+                val dxG = abs(((c02 shr 8 and 0xFF) + 2 * (c12 shr 8 and 0xFF) + (c22 shr 8 and 0xFF)) -
+                    ((c00 shr 8 and 0xFF) + 2 * (c10 shr 8 and 0xFF) + (c20 shr 8 and 0xFF)))
+                val dxB = abs(((c02 and 0xFF) + 2 * (c12 and 0xFF) + (c22 and 0xFF)) -
+                    ((c00 and 0xFF) + 2 * (c10 and 0xFF) + (c20 and 0xFF)))
+
+                val dyR = abs(((c20 shr 16 and 0xFF) + 2 * (c21 shr 16 and 0xFF) + (c22 shr 16 and 0xFF)) -
+                    ((c00 shr 16 and 0xFF) + 2 * (c01 shr 16 and 0xFF) + (c02 shr 16 and 0xFF)))
+                val dyG = abs(((c20 shr 8 and 0xFF) + 2 * (c21 shr 8 and 0xFF) + (c22 shr 8 and 0xFF)) -
+                    ((c00 shr 8 and 0xFF) + 2 * (c01 shr 8 and 0xFF) + (c02 shr 8 and 0xFF)))
+                val dyB = abs(((c20 and 0xFF) + 2 * (c21 and 0xFF) + (c22 and 0xFF)) -
+                    ((c00 and 0xFF) + 2 * (c01 and 0xFF) + (c02 and 0xFF)))
+
+                val dx = max(dxR, max(dxG, dxB))
+                val dy = max(dyR, max(dyG, dyB))
                 val idx = rowCurr + x
                 gx[idx] = dx
                 gy[idx] = dy
@@ -179,7 +185,7 @@ object BoardLocalizer {
 
     /**
      * Computes capped edge-density profiles: each pixel votes at most 1.0 (capped at 80 gradient)
-     * so high-contrast Instagram/YouTube UI icons or captions don't overpower full-width grid lines.
+     * so high-contrast UI icons or captions don't overpower full-width grid lines.
      */
     private fun computeEdgeDensityProfiles(edges: SobelMap, w: Int, h: Int): Pair<FloatArray, FloatArray> {
         val colDensity = FloatArray(w)
@@ -205,10 +211,6 @@ object BoardLocalizer {
         return colDensity to rowDensity
     }
 
-    /**
-     * Covers edge-to-edge and padded chessboards (Chess.com, Lichess, Instagram, Reddit)
-     * across portrait and landscape orientations with 1-pixel alignment along the main axis.
-     */
     private fun findFullSpanSquareCandidates(
         edges: SobelMap,
         w: Int,
@@ -227,9 +229,12 @@ object BoardLocalizer {
                 val xOffsets = if (r >= 0.96f) {
                     floatArrayOf(xCenter)
                 } else {
-                    floatArrayOf(xCenter, max(0f, xCenter - w * 0.04f), min((w - size).toFloat(), xCenter + w * 0.04f))
+                    floatArrayOf(
+                        xCenter,
+                        max(0f, xCenter - w * 0.04f),
+                        min((w - size).toFloat(), xCenter + w * 0.04f)
+                    )
                 }
-                // Find top 3 1px peaks in rowDensity for this board width
                 val topYPeaks = top1DInternalLineOffsets(rowDensity, h, size, topK = 3)
                 for (x0 in xOffsets) {
                     val x1 = x0 + size
@@ -322,9 +327,6 @@ object BoardLocalizer {
         return picked
     }
 
-    /**
-     * 1D periodic 8x8 internal-line lattice scan for screen-captured digital boards of any size.
-     */
     private fun findAxisAlignedCandidates(
         edges: SobelMap,
         w: Int,
@@ -360,7 +362,6 @@ object BoardLocalizer {
             }
         }
 
-        // Exact-square sweep anchored on top X spans
         for ((x0, x1, _) in bestXSpans.take(4)) {
             val size = x1 - x0
             if (size <= h) {
@@ -451,9 +452,6 @@ object BoardLocalizer {
         return bestStart
     }
 
-    /**
-     * Connected-component quad extraction for slightly tilted or camera-captured boards.
-     */
     private fun findContourQuadCandidates(
         edges: SobelMap,
         w: Int,
@@ -556,18 +554,15 @@ object BoardLocalizer {
         }
     }
 
-    /**
-     * Coarse-to-fine local coordinate refinement so the 4 corners snap onto exact square borders.
-     */
     private fun refineBoardQuad(
-        gray: IntArray,
+        pixels: IntArray,
         edges: SobelMap,
         w: Int,
         h: Int,
         initial: FloatArray
     ): FloatArray {
         var best = initial.copyOf()
-        var bestScore = scoreQuadAsChessboard(gray, edges, w, h, best)
+        var bestScore = scoreQuadAsChessboard(pixels, edges, w, h, best)
 
         val steps = floatArrayOf(6f, 2f, 1f)
         for (step in steps) {
@@ -576,7 +571,6 @@ object BoardLocalizer {
             while (improved && passes < 3) {
                 improved = false
                 passes++
-                // 1) Whole-board translation (dx, dy) preserving grid aspect & size
                 for (axis in 0..1) {
                     for (dir in intArrayOf(-1, 1)) {
                         val delta = dir * step
@@ -590,7 +584,7 @@ object BoardLocalizer {
                                 candidate[i] = (candidate[i] + delta).coerceIn(0f, h.toFloat())
                             }
                         }
-                        val score = scoreQuadAsChessboard(gray, edges, w, h, candidate)
+                        val score = scoreQuadAsChessboard(pixels, edges, w, h, candidate)
                         if (score > bestScore + 0.002f) {
                             bestScore = score
                             best = candidate
@@ -598,7 +592,6 @@ object BoardLocalizer {
                         }
                     }
                 }
-                // 2) Individual edge adjustments
                 for (edgeIdx in 0 until 4) {
                     for (dir in intArrayOf(-1, 1)) {
                         val delta = dir * step
@@ -621,7 +614,7 @@ object BoardLocalizer {
                                 candidate[7] = (candidate[7] + delta).coerceIn(0f, h.toFloat())
                             }
                         }
-                        val score = scoreQuadAsChessboard(gray, edges, w, h, candidate)
+                        val score = scoreQuadAsChessboard(pixels, edges, w, h, candidate)
                         if (score > bestScore + 0.002f) {
                             bestScore = score
                             best = candidate
@@ -635,15 +628,12 @@ object BoardLocalizer {
     }
 
     /**
-     * Evaluates how strongly a candidate quadrilateral exhibits an 8x8 chessboard grid
-     * while resisting partial social-media UI overlays (play icons, like/comment stacks,
-     * and dimmed bottom captions):
-     * - Uses 5-point outer-ring median per square (immune to pieces & corner coords).
-     * - Scores parity via median-based light/dark separation + local neighbor consistency.
-     * - Scores internal k=1..7 grid lines by capped edge-hit density rather than unbounded sums.
+     * Evaluates how strongly a candidate quad exhibits an 8x8 chessboard in full RGB space.
+     * Projects each square's outer-ring median RGB onto the board's own (evenMedRGB - oddMedRGB)
+     * theme color vector so even isoluminant themes (e.g. Gray vs. Orange) separate sharply.
      */
     internal fun scoreQuadAsChessboard(
-        gray: IntArray,
+        pixels: IntArray,
         edges: SobelMap,
         w: Int,
         h: Int,
@@ -665,13 +655,18 @@ object BoardLocalizer {
         val aspect = avgW / avgH
         if (aspect !in 0.80f..1.25f) return 0f
 
-        val squareLums = FloatArray(64)
-        val ringSamples = IntArray(5)
+        val sqR = FloatArray(64)
+        val sqG = FloatArray(64)
+        val sqB = FloatArray(64)
+
+        val rSamples = IntArray(5)
+        val gSamples = IntArray(5)
+        val bSamples = IntArray(5)
         val sampleU = floatArrayOf(0.14f, 0.86f, 0.14f, 0.86f, 0.50f)
         val sampleV = floatArrayOf(0.14f, 0.14f, 0.86f, 0.86f, 0.08f)
 
-        val evenLums = FloatArray(32)
-        val oddLums = FloatArray(32)
+        val evenR = FloatArray(32); val evenG = FloatArray(32); val evenB = FloatArray(32)
+        val oddR = FloatArray(32); val oddG = FloatArray(32); val oddB = FloatArray(32)
         var eIdx = 0
         var oIdx = 0
 
@@ -682,45 +677,64 @@ object BoardLocalizer {
                     val v = (r + sampleV[i]) / 8f
                     val px = bilerp(tlX, trX, brX, blX, u, v).roundToInt().coerceIn(0, w - 1)
                     val py = bilerp(tlY, trY, brY, blY, u, v).roundToInt().coerceIn(0, h - 1)
-                    ringSamples[i] = gray[py * w + px]
+                    val argb = pixels[py * w + px]
+                    rSamples[i] = (argb shr 16) and 0xFF
+                    gSamples[i] = (argb shr 8) and 0xFF
+                    bSamples[i] = argb and 0xFF
                 }
-                ringSamples.sort()
-                val lum = ringSamples[2].toFloat()
-                squareLums[r * 8 + c] = lum
-                if ((r + c) % 2 == 0) evenLums[eIdx++] = lum else oddLums[oIdx++] = lum
+                rSamples.sort()
+                gSamples.sort()
+                bSamples.sort()
+                val mr = rSamples[2].toFloat()
+                val mg = gSamples[2].toFloat()
+                val mb = bSamples[2].toFloat()
+                val idx = r * 8 + c
+                sqR[idx] = mr
+                sqG[idx] = mg
+                sqB[idx] = mb
+                if ((r + c) % 2 == 0) {
+                    evenR[eIdx] = mr; evenG[eIdx] = mg; evenB[eIdx] = mb; eIdx++
+                } else {
+                    oddR[oIdx] = mr; oddG[oIdx] = mg; oddB[oIdx] = mb; oIdx++
+                }
             }
         }
 
-        // Median difference is robust to 20-30% of squares covered by overlays/captions
-        evenLums.sort()
-        oddLums.sort()
-        val evenMed = evenLums[16]
-        val oddMed = oddLums[16]
-        val paritySign = if (evenMed >= oddMed) 1f else -1f
-        val medDiff = abs(evenMed - oddMed)
-        if (medDiff < 8f) return 0f
+        evenR.sort(); evenG.sort(); evenB.sort()
+        oddR.sort(); oddG.sort(); oddB.sort()
+
+        val dr = evenR[16] - oddR[16]
+        val dg = evenG[16] - oddG[16]
+        val db = evenB[16] - oddB[16]
+        val axisNorm = sqrt(dr * dr + dg * dg + db * db)
+        if (axisNorm < 10f) return 0f
+
+        val ur = dr / axisNorm
+        val ug = dg / axisNorm
+        val ub = db / axisNorm
+
+        val proj = FloatArray(64) { i -> sqR[i] * ur + sqG[i] * ug + sqB[i] * ub }
 
         var adjacentContrastMatches = 0
         var totalAdjacencies = 0
         for (r in 0 until 8) {
             for (c in 0 until 8) {
-                val curr = squareLums[r * 8 + c]
-                val expectedSign = if ((r + c) % 2 == 0) paritySign else -paritySign
+                val curr = proj[r * 8 + c]
+                val expectedSign = if ((r + c) % 2 == 0) 1f else -1f
                 if (c < 7) {
-                    val right = squareLums[r * 8 + c + 1]
-                    if ((curr - right) * expectedSign > 4f) adjacentContrastMatches++
+                    val right = proj[r * 8 + c + 1]
+                    if ((curr - right) * expectedSign > 5f) adjacentContrastMatches++
                     totalAdjacencies++
                 }
                 if (r < 7) {
-                    val down = squareLums[(r + 1) * 8 + c]
-                    if ((curr - down) * expectedSign > 4f) adjacentContrastMatches++
+                    val down = proj[(r + 1) * 8 + c]
+                    if ((curr - down) * expectedSign > 5f) adjacentContrastMatches++
                     totalAdjacencies++
                 }
             }
         }
         val parityConsistency = adjacentContrastMatches.toFloat() / max(1, totalAdjacencies).toFloat()
 
-        // Measure edge-hit density (capped at 1 vote per point) along the 7 internal H & V grid lines
         var lineHitSum = 0f
         var lineSamples = 0
         for (k in 1..7) {

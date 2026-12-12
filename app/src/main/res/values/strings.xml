@@ -8,4 +8,5 @@
     <string name="shortcut_scan_long">Scan board to Lichess</string>
     <string name="shortcut_scan_voice_phrase">Scan board to Lichess</string>
     <string name="tile_scan_label">Scan to Lichess</string>
+    <string name="share_scan_label">Scan to Lichess</string>
 </resources>

@@ -1,13 +1,9 @@
 """
 Lightweight spatial-preserving 13-class chess square CNN trainer & INT8 TFLite exporter.
 
-Preserves a 4x4 spatial feature grid before classification (via Flatten -> Dense(96))
-so top-of-piece geometry (King cross vs. Queen coronet vs. Knight snout) is retained.
-
-Usage:
-    python3 ml/generate_dataset.py --out ml/dataset
-    python3 ml/train_chess_cnn.py --data ml/dataset \
-        --out app/src/main/assets/chess_piece_classifier.tflite
+Preserves a 4x4 spatial feature grid before classification (via Flatten -> Dense(128))
+so top-of-piece geometry (King cross vs. Queen coronet vs. Knight snout) is retained
+across arbitrary square background colors and piece styles.
 """
 
 import argparse
@@ -33,21 +29,20 @@ def build_spatial_chess_cnn(
     )
     x = tf.keras.layers.Rescaling(1.0 / 255.0)(inputs)
 
-    # First standard 3x3 conv captures fine edge/silhouette primitives
-    x = tf.keras.layers.Conv2D(24, 3, padding="same", use_bias=False)(x)
+    x = tf.keras.layers.Conv2D(32, 3, padding="same", use_bias=False)(x)
     x = tf.keras.layers.BatchNormalization()(x)
     x = tf.keras.layers.ReLU()(x)
     x = tf.keras.layers.MaxPooling2D(2)(x)  # 32x32
 
-    for filters in (48, 64, 96):
+    for filters in (64, 96, 128):
         x = tf.keras.layers.SeparableConv2D(filters, 3, padding="same", use_bias=False)(x)
         x = tf.keras.layers.BatchNormalization()(x)
         x = tf.keras.layers.ReLU()(x)
-        x = tf.keras.layers.MaxPooling2D(2)(x)  # 16 -> 8 -> 4x4x96
+        x = tf.keras.layers.MaxPooling2D(2)(x)  # 16 -> 8 -> 4x4x128
 
-    x = tf.keras.layers.Flatten()(x)  # 1536 dims preserving 4x4 spatial layout
+    x = tf.keras.layers.Flatten()(x)  # 2048 dims preserving 4x4 spatial layout
     x = tf.keras.layers.Dropout(0.25)(x)
-    x = tf.keras.layers.Dense(96, activation="relu")(x)
+    x = tf.keras.layers.Dense(128, activation="relu")(x)
     x = tf.keras.layers.Dropout(0.20)(x)
     outputs = tf.keras.layers.Dense(num_classes, activation="softmax")(x)
     return tf.keras.Model(inputs, outputs)
@@ -92,7 +87,7 @@ def main() -> None:
         type=Path,
         default=Path("app/src/main/assets/chess_piece_classifier.tflite"),
     )
-    parser.add_argument("--epochs", type=int, default=28)
+    parser.add_argument("--epochs", type=int, default=26)
     parser.add_argument("--img-size", type=int, default=64)
     args = parser.parse_args()
 
@@ -132,12 +127,11 @@ def main() -> None:
     ]
     model.fit(train_ds, validation_data=val_ds, epochs=args.epochs, callbacks=callbacks)
 
-    # Copy trained weights into fixed batch_size=64 export model for single-pass Android inference
     export_model = build_spatial_chess_cnn(args.img_size, len(CLASS_NAMES), export_batch_size=64)
     export_model.set_weights(model.get_weights())
 
     def representative_data_gen():
-        for images, _ in train_ds.take(10):
+        for images, _ in train_ds.take(12):
             imgs = images.numpy().astype(np.float32)
             if imgs.shape[0] == 64:
                 yield [imgs]
